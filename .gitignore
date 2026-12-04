@@ -27,6 +27,7 @@ coverage/
 *.pfx
 *.p12
 *.key
+*.pem
 
 # Printer captures copied here while testing by hand (the app itself saves them outside the repo)
 *.bin
@@ -53,3 +54,10 @@ $RECYCLE.BIN/
 *.temp
 tmp/
 temp/
+
+# Android app: web files assembled by `npm run build:web` (Capacitor copies them into the APK)
+www/
+# Android release signing (see README): never commit the keystore or its passwords
+android/keystore.properties
+*.jks
+*.keystore

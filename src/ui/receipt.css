@@ -3,7 +3,7 @@
   box-sizing: border-box;
   padding-block: calc(var(--dot) * 28);
   color: var(--thermal, #000);
-  font-family: Consolas, 'Courier New', monospace;
+  font-family: Consolas, 'Roboto Mono', 'Droid Sans Mono', 'Courier New', monospace;
   font-size: calc(var(--dot) * var(--glyph));
   font-variant-ligatures: none;
 }

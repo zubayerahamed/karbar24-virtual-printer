@@ -738,6 +738,73 @@ main { flex: 1; min-height: 0; overflow: auto; }
 
 .toast[data-kind='error'] { background: #a32a20; }
 
+/* ----- helpers: search, stats, one-click fixes ----- */
+.rail-stats { padding: 0 18px 8px; color: var(--muted); font-size: 13px; }
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 10px 8px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--raised);
+  color: var(--muted);
+}
+
+.search span { display: inline-flex; }
+.search:focus-within { border-color: var(--accent); }
+.search input { flex: 1; min-width: 0; padding: 7px 0; border: 0; outline: 0; background: transparent; color: var(--ink); }
+.rail-nomatch { padding: 8px 18px; color: var(--muted); font-size: 13.5px; }
+
+.job-text .job-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+
+.notice.tip { background: var(--accent-soft); color: var(--ink); }
+.notice.tip > span { color: var(--accent); }
+
+.job-fix {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--brass-soft);
+  flex-wrap: wrap;
+}
+
+.job-fix > span { display: inline-flex; color: var(--brass); font-size: 18px; }
+.job-fix p { flex: 1; min-width: 160px; font-size: 14px; }
+
+.icon-button.plain:hover { background: var(--accent-soft); color: var(--accent); }
+.icon-button:disabled { opacity: 0.45; }
+
+kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--raised);
+  font: 600 12.5px/1.5 Consolas, monospace;
+  text-align: center;
+}
+
+/* Android: room for the status bar and gesture bar, and fingers instead of a mouse. */
+[data-platform='android'] .topbar { padding-top: max(10px, env(safe-area-inset-top)); }
+[data-platform='android'] main { padding-bottom: env(safe-area-inset-bottom); }
+[data-platform='android'] .button, [data-platform='android'] .tab { min-height: 42px; }
+[data-platform='android'] .icon-button { width: 42px; height: 42px; }
+[data-platform='android'] .job { padding-block: 12px; }
+
 /* ----- smaller windows ----- */
 @media (max-width: 1100px) {
   .view-printer { grid-template-columns: 210px minmax(0, 1fr) 270px; }

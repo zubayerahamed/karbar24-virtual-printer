@@ -1,89 +1,45 @@
 /**
- * K24 Virtual Printer, main process. Owns the listener on the network, the drawer state, the saved settings, the list
- * of receipts and PDF making. The screen only asks for things over IPC, and never receives a free-form file path to
- * open: receipts are opened by id.
+ * K24 Virtual Printer, desktop (Electron) main process. The printer logic lives in ../core/printer-host.mjs, shared
+ * with the Android app; this file supplies what is special about Windows: sockets, files, PDFs made by Chromium, the
+ * notification-area icon, start-with-Windows and system notifications.
+ *
+ * The screen only asks for things over IPC, and never receives a free-form file path to open: receipts are opened by id.
  */
-import { BrowserWindow, Menu, app, clipboard, dialog, ipcMain, shell } from 'electron';
-import { randomUUID } from 'node:crypto';
+import { BrowserWindow, Menu, Notification, Tray, app, clipboard, dialog, ipcMain, nativeImage, shell } from 'electron';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PrinterServer } from '../core/printer-server.mjs';
-import { PAPER, defaultSettings, mergeSettings, receiptFileBase } from '../core/settings.mjs';
-import { buildTestReceipt } from '../core/test-receipt.mjs';
+import { PrinterHost } from '../core/printer-host.mjs';
+import { PrinterServer, isPortFree } from '../core/printer-server.mjs';
+import { PAPER } from '../core/settings.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const uiDir = join(here, '..', 'ui');
 const iconPath = join(here, '..', '..', 'assets', 'icon.png');
-const MAX_JOBS = 100;
-const MAX_DRAWER_LOG = 30;
-const RECEIVING_RESET_MS = 4000;
+const APP_ID = 'com.zayaanit.karbar24.virtualprinter';
+/** Set by Electron when the app runs from an MSIX package (the Microsoft Store build). */
+const isStore = process.windowsStore === true;
+const startHidden = process.argv.includes('--hidden');
 
-app.setAppUserModelId('com.zayaanit.karbar24.virtualprinter');
+if (!isStore) app.setAppUserModelId(APP_ID);
 if (!app.requestSingleInstanceLock()) app.quit();
 
 let win = null;
 let pdfWin = null;
-let settings;
+let tray = null;
+let quitting = false;
+let toldAboutTray = false;
+let firstWindow = true;
 let settingsFile;
 let jobsDir;
-/** Newest first. */
-let jobs = [];
-const printer = { status: 'off', message: '', listeningPort: null };
-const drawer = { open: false, since: null, log: [] };
-let drawerTimer = null;
-let receivingTimer = null;
-let listenerQueue = Promise.resolve();
-let pdfQueue = Promise.resolve();
-
-const server = new PrinterServer({
-  getPaperDots: () => PAPER[settings.paper].printableDots,
-  isDrawerOpen: () => drawer.open,
-});
+let host;
 
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
-}
-
-function loadSettings() {
-  const defaults = defaultSettings(join(app.getPath('documents'), 'K24 Virtual Printer'));
-  try {
-    return mergeSettings(defaults, JSON.parse(readFileSync(settingsFile, 'utf8')));
-  } catch {
-    return defaults;
-  }
-}
-
-function saveSettings() {
-  writeFileSync(settingsFile, JSON.stringify(settings, null, 2));
-}
-
-function loadJobs() {
-  mkdirSync(jobsDir, { recursive: true });
-  const loaded = [];
-  for (const name of readdirSync(jobsDir)) {
-    try {
-      const job = JSON.parse(readFileSync(join(jobsDir, name), 'utf8'));
-      // A save cut off by closing the app is reported, not left spinning forever.
-      if (job.status === 'saving') job.status = 'failed';
-      loaded.push(job);
-    } catch {
-      rmSync(join(jobsDir, name), { force: true });
-    }
-  }
-  return loaded.sort((a, b) => b.number - a.number).slice(0, MAX_JOBS);
-}
-
-function persistJob(job) {
-  writeFileSync(join(jobsDir, `${job.id}.json`), JSON.stringify(job));
-}
-
-function summary(job) {
-  const { blocks: _blocks, ...rest } = job;
-  return rest;
+  if (channel === 'vp:state') updateTray(payload);
 }
 
 function networkAddresses() {
@@ -96,82 +52,7 @@ function networkAddresses() {
   return found.sort((a, b) => Number(b.startsWith('192.168.')) - Number(a.startsWith('192.168.')));
 }
 
-function publicState() {
-  const addresses = networkAddresses();
-  const host = settings.scope === 'network' && addresses.length ? addresses[0] : '127.0.0.1';
-  return {
-    settings,
-    printer: { ...printer, address: `${host}:${settings.port}`, networkAddresses: addresses },
-    drawer,
-    jobs: jobs.map(summary),
-    version: app.getVersion(),
-  };
-}
-
-function pushState() {
-  send('vp:state', publicState());
-}
-
-function setPrinter(status, message = '') {
-  printer.status = status;
-  printer.message = message;
-  clearTimeout(receivingTimer);
-  if (status === 'receiving') receivingTimer = setTimeout(() => setPrinter('on'), RECEIVING_RESET_MS);
-  pushState();
-}
-
-/** Stops and restarts the listener to match the settings. Calls run one after another. */
-function applyListener() {
-  listenerQueue = listenerQueue.then(async () => {
-    await server.stop();
-    printer.listeningPort = null;
-    if (!settings.power) {
-      setPrinter('off');
-      return;
-    }
-    try {
-      await server.start({ host: settings.scope === 'network' ? '0.0.0.0' : '127.0.0.1', port: settings.port });
-      printer.listeningPort = settings.port;
-      setPrinter('on');
-    } catch (error) {
-      const message =
-        error.code === 'EADDRINUSE'
-          ? `Another app is already using port ${settings.port}. Close that app or choose another port in Settings.`
-          : error.code === 'EACCES'
-            ? `Windows did not allow this app to use port ${settings.port}. Choose another port in Settings.`
-            : `The printer could not start: ${error.message}`;
-      setPrinter('error', message);
-    }
-  });
-  return listenerQueue;
-}
-
-function setDrawer(open, by) {
-  if (drawer.open === open) return;
-  const now = Date.now();
-  const openFor = !open && drawer.since ? now - drawer.since : null;
-  drawer.open = open;
-  drawer.since = open ? now : null;
-  drawer.log.unshift({ at: now, action: open ? 'open' : 'close', by, openFor });
-  drawer.log.length = Math.min(drawer.log.length, MAX_DRAWER_LOG);
-  clearTimeout(drawerTimer);
-  if (open && settings.autoCloseSeconds > 0) {
-    drawerTimer = setTimeout(() => setDrawer(false, 'timer'), settings.autoCloseSeconds * 1000);
-  }
-  send('vp:drawer', { open, by });
-  pushState();
-}
-
-function warningsFor(doc, paper) {
-  const warnings = [];
-  if (doc.widestDots > PAPER[paper].printableDots) {
-    warnings.push(`This receipt was made for wider paper than ${paper} mm. Set the same paper width here and in your POS.`);
-  }
-  const skipped = [...new Set(doc.skipped)];
-  if (skipped.length) warnings.push(`Shown as text because this app does not draw it: ${skipped.join(', ')}.`);
-  if (doc.unknownCommands) warnings.push(`${doc.unknownCommands} printer command(s) were not recognised and were ignored.`);
-  return warnings;
-}
+// ----- PDFs ------------------------------------------------------------------------------------------------------
 
 async function ensurePdfWindow() {
   if (pdfWin && !pdfWin.isDestroyed()) return pdfWin;
@@ -196,164 +77,180 @@ async function makePdf(job) {
   });
 }
 
-/** Saves one receipt to the folder. One at a time, because they share the hidden drawing window. */
-function savePdf(job, raw = null) {
-  pdfQueue = pdfQueue.then(async () => {
-    job.status = 'saving';
-    job.error = null;
-    send('vp:job-updated', summary(job));
-    try {
-      const pdf = await makePdf(job);
-      mkdirSync(settings.folder, { recursive: true });
-      const target = join(settings.folder, `${job.fileBase}.pdf`);
-      await writeFile(target, pdf);
-      if (raw && settings.saveRaw) await writeFile(join(settings.folder, `${job.fileBase}.bin`), raw);
-      job.status = 'saved';
-      job.pdfPath = target;
-      job.fileName = basename(target);
-    } catch (error) {
-      job.status = 'failed';
-      job.error = `The PDF could not be saved to ${settings.folder}. ${error.message}`;
-    }
-    persistJob(job);
-    send('vp:job-updated', summary(job));
-  });
-  return pdfQueue;
-}
-
-function addDocuments({ docs, raw, remote }) {
-  docs.forEach((doc, index) => {
-    const now = new Date();
-    const number = settings.nextNumber;
-    settings = mergeSettings(settings, { nextNumber: number + 1 });
-    const job = {
-      id: randomUUID(),
-      number,
-      receivedAt: now.getTime(),
-      paper: settings.paper,
-      remote,
-      blocks: doc.blocks,
-      drawerKick: doc.drawerKick,
-      warnings: warningsFor(doc, settings.paper),
-      fileBase: receiptFileBase(now, number),
-      fileName: `${receiptFileBase(now, number)}.pdf`,
-      pdfPath: null,
-      status: 'saving',
-      error: null,
-    };
-    jobs.unshift(job);
-    persistJob(job);
-    send('vp:job-added', summary(job));
-    savePdf(job, index === 0 ? raw : null);
-  });
-  saveSettings();
-  for (const old of jobs.splice(MAX_JOBS)) rmSync(join(jobsDir, `${old.id}.json`), { force: true });
-  setPrinter('on');
-}
-
-server.on('receiving', () => setPrinter('receiving'));
-server.on('idle', () => setPrinter('on'));
-server.on('documents', addDocuments);
-server.on('drawer', () => setDrawer(true, 'pos'));
-server.on('rejected', ({ reason }) => {
-  send('vp:notice', { kind: 'error', text: reason });
-  setPrinter('on');
-});
-
-function sendTestReceipt() {
-  if (printer.listeningPort === null) {
-    return Promise.resolve({ ok: false, error: 'Turn the printer on first.' });
-  }
-  return new Promise((resolve) => {
-    const socket = net.connect(printer.listeningPort, '127.0.0.1', () => {
-      socket.end(buildTestReceipt({ paper: settings.paper, when: new Date() }), () => resolve({ ok: true }));
-    });
-    socket.setTimeout(5000, () => {
-      socket.destroy();
-      resolve({ ok: false, error: 'The printer did not answer in time.' });
-    });
-    socket.once('error', (error) => resolve({ ok: false, error: `The test could not reach the printer. ${error.message}` }));
-  });
-}
-
-async function updateSettings(patch) {
-  const before = settings;
-  settings = mergeSettings(settings, patch);
-  saveSettings();
-  if (before.port !== settings.port || before.scope !== settings.scope || before.power !== settings.power) {
-    await applyListener();
-  }
-  if (before.autoCloseSeconds !== settings.autoCloseSeconds) clearTimeout(drawerTimer);
-  if (drawer.open && before.autoCloseSeconds !== settings.autoCloseSeconds && settings.autoCloseSeconds > 0) {
-    drawerTimer = setTimeout(() => setDrawer(false, 'timer'), settings.autoCloseSeconds * 1000);
-  }
-  pushState();
-  return publicState();
-}
-
-async function openFolder() {
+async function savePdf(job, raw, settings) {
+  const pdf = await makePdf(job);
   mkdirSync(settings.folder, { recursive: true });
-  const error = await shell.openPath(settings.folder);
-  return error ? { ok: false, error } : { ok: true };
+  const target = join(settings.folder, `${job.fileBase}.pdf`);
+  await writeFile(target, pdf);
+  if (raw && settings.saveRaw) await writeFile(join(settings.folder, `${job.fileBase}.bin`), raw);
+  return { path: target, fileName: basename(target) };
 }
 
-function findSaved(id) {
-  const job = jobs.find((j) => j.id === id);
-  if (!job?.pdfPath) return { error: 'This receipt has no saved PDF yet.' };
-  if (!existsSync(job.pdfPath)) return { error: 'The PDF is no longer in the folder. It may have been moved or deleted.' };
-  return { job };
+// ----- the platform the shared host runs on ----------------------------------------------------------------------
+
+function desktopPlatform() {
+  return {
+    info: {
+      kind: 'desktop',
+      store: isStore,
+      canPickFolder: true,
+      canOpenFolder: true,
+      canShowInFolder: true,
+      canShare: false,
+      canTray: true,
+      canAutoStart: !isStore,
+      canSaveToDownloads: false,
+      shortcuts: true,
+    },
+    defaultFolder: join(app.getPath('documents'), 'K24 Virtual Printer'),
+    version: app.getVersion(),
+    loadSettings: async () => JSON.parse(readFileSync(settingsFile, 'utf8')),
+    saveSettings: (settings) => writeFileSync(settingsFile, JSON.stringify(settings, null, 2)),
+    loadJobs: async () => {
+      mkdirSync(jobsDir, { recursive: true });
+      const loaded = [];
+      for (const name of readdirSync(jobsDir)) {
+        try {
+          loaded.push(JSON.parse(readFileSync(join(jobsDir, name), 'utf8')));
+        } catch {
+          rmSync(join(jobsDir, name), { force: true });
+        }
+      }
+      return loaded;
+    },
+    saveJob: (job) => writeFileSync(join(jobsDir, `${job.id}.json`), JSON.stringify(job)),
+    removeJob: (id) => rmSync(join(jobsDir, `${id}.json`), { force: true }),
+    createListener: ({ getPaperDots, isDrawerOpen, onEvent }) => {
+      const server = new PrinterServer({ getPaperDots, isDrawerOpen });
+      for (const name of ['receiving', 'idle', 'documents', 'drawer', 'rejected']) {
+        server.on(name, (payload) => onEvent(name, payload));
+      }
+      return { start: (options) => server.start(options), stop: () => server.stop() };
+    },
+    savePdf,
+    networkAddresses,
+    findFreePort: async (from) => {
+      for (let port = from; port < from + 50 && port <= 65535; port++) {
+        if (await isPortFree(port, '0.0.0.0')) return port;
+      }
+      return null;
+    },
+    sendToSelf: (port, bytes) =>
+      new Promise((resolve) => {
+        const socket = net.connect(port, '127.0.0.1', () => {
+          socket.end(bytes, () => resolve({ ok: true }));
+        });
+        socket.setTimeout(5000, () => {
+          socket.destroy();
+          resolve({ ok: false, error: 'The printer did not answer in time.' });
+        });
+        socket.once('error', (error) => resolve({ ok: false, error: `The test could not reach the printer. ${error.message}` }));
+      }),
+    emit: send,
+    isForeground: () => Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused()),
+    notify: ({ title, body }) => {
+      if (!Notification.isSupported()) return;
+      const note = new Notification({ title, body, icon: iconPath, silent: false });
+      note.on('click', showWindow);
+      note.show();
+    },
+    confirm: async ({ title, detail, ok, cancel }) => {
+      const answer = await dialog.showMessageBox(win, {
+        type: 'question',
+        buttons: [ok, cancel],
+        defaultId: 1,
+        cancelId: 1,
+        title,
+        message: title,
+        detail,
+      });
+      return answer.response === 0;
+    },
+    describeListenError: (error, port) => {
+      if (error.code === 'EADDRINUSE') {
+        return `Another app is already using port ${port}. Close that app, or use the free port suggested below.`;
+      }
+      if (error.code === 'EACCES') return `Windows did not allow this app to use port ${port}. Choose another port in Settings.`;
+      return `The printer could not start: ${error.message}`;
+    },
+    onSettingsChanged: (settings, before) => {
+      if (settings.startAtLogin !== before.startAtLogin) applyLoginItem(settings.startAtLogin);
+    },
+  };
 }
 
-async function clearJobs() {
-  const answer = await dialog.showMessageBox(win, {
-    type: 'question',
-    buttons: ['Clear the list', 'Keep the list'],
-    defaultId: 1,
-    cancelId: 1,
-    title: 'Clear the receipt list?',
-    message: 'Clear the receipt list?',
-    detail: 'The list in this app is emptied. Your PDF files stay in the folder.',
-  });
-  if (answer.response !== 0) return false;
-  for (const job of jobs) rmSync(join(jobsDir, `${job.id}.json`), { force: true });
-  jobs = [];
-  pushState();
-  return true;
+/** Start with Windows, quietly in the notification area. The Store build cannot do this from code. */
+function applyLoginItem(open) {
+  if (isStore) return;
+  const args = app.isPackaged ? ['--hidden'] : [app.getAppPath(), '--hidden'];
+  app.setLoginItemSettings({ openAtLogin: open, path: process.execPath, args });
 }
 
-function registerIpc() {
-  ipcMain.handle('vp:get-state', () => publicState());
-  ipcMain.handle('vp:get-job', (_e, id) => jobs.find((j) => j.id === id) ?? null);
-  ipcMain.handle('vp:update-settings', (_e, patch) => updateSettings(patch ?? {}));
-  ipcMain.handle('vp:send-test', () => sendTestReceipt());
-  ipcMain.handle('vp:set-drawer', (_e, open) => setDrawer(open === true, 'you'));
-  ipcMain.handle('vp:open-folder', () => openFolder());
-  ipcMain.handle('vp:clear-jobs', () => clearJobs());
-  ipcMain.handle('vp:copy', (_e, text) => clipboard.writeText(String(text)));
-  ipcMain.handle('vp:open-pdf', async (_e, id) => {
-    const { job, error } = findSaved(id);
-    if (error) return { ok: false, error };
-    const failure = await shell.openPath(job.pdfPath);
-    return failure ? { ok: false, error: failure } : { ok: true };
-  });
-  ipcMain.handle('vp:show-pdf', (_e, id) => {
-    const { job, error } = findSaved(id);
-    if (error) return { ok: false, error };
-    shell.showItemInFolder(job.pdfPath);
-    return { ok: true };
-  });
-  ipcMain.handle('vp:retry-pdf', async (_e, id) => {
-    const job = jobs.find((j) => j.id === id);
-    if (job) await savePdf(job);
-  });
-  ipcMain.handle('vp:pick-folder', async () => {
-    const picked = await dialog.showOpenDialog(win, {
-      title: 'Choose where to save receipts',
-      defaultPath: settings.folder,
-      properties: ['openDirectory', 'createDirectory'],
-    });
-    return picked.canceled ? publicState() : updateSettings({ folder: picked.filePaths[0] });
-  });
+// ----- window and notification-area icon -------------------------------------------------------------------------
+
+function showWindow() {
+  if (!win || win.isDestroyed()) createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function trayImage() {
+  const image = nativeImage.createFromPath(iconPath);
+  return image.isEmpty() ? image : image.resize({ width: 32, height: 32, quality: 'best' });
+}
+
+function updateTray(state) {
+  if (!tray || tray.isDestroyed()) return;
+  const { printer, settings, drawer } = state;
+  const words =
+    printer.status === 'on'
+      ? `Ready at ${printer.address}`
+      : printer.status === 'receiving'
+        ? 'Receiving a print'
+        : printer.status === 'error'
+          ? 'Printer has a problem'
+          : 'Printer off';
+  tray.setToolTip(`K24 Virtual Printer - ${words}`);
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Show K24 Virtual Printer', click: showWindow },
+      { type: 'separator' },
+      { label: words, enabled: false },
+      {
+        label: 'Printer on',
+        type: 'checkbox',
+        checked: settings.power,
+        click: (item) => host.updateSettings({ power: item.checked }),
+      },
+      {
+        label: 'Send test receipt',
+        enabled: printer.status === 'on',
+        click: async () => {
+          const result = await host.sendTest();
+          if (!result.ok) host.notice(result.error, 'error');
+        },
+      },
+      { label: drawer.open ? 'Close cash drawer' : 'Open cash drawer', click: () => host.setDrawer(!drawer.open, 'you') },
+      { label: 'Copy printer address', click: () => clipboard.writeText(printer.address) },
+      { label: 'Open PDF folder', click: () => openFolder() },
+      { type: 'separator' },
+      {
+        label: 'Quit',
+        click: () => {
+          quitting = true;
+          app.quit();
+        },
+      },
+    ]),
+  );
+}
+
+function createTray() {
+  tray = new Tray(trayImage());
+  tray.on('click', showWindow);
+  tray.on('double-click', showWindow);
+  updateTray(host.publicState());
 }
 
 function createWindow() {
@@ -373,34 +270,114 @@ function createWindow() {
       nodeIntegration: false,
     },
   });
-  win.once('ready-to-show', () => win.show());
+  // Started with Windows: stay in the notification area until the person opens the window.
+  const quiet = firstWindow && startHidden && host.settings.keepRunning;
+  firstWindow = false;
+  win.once('ready-to-show', () => {
+    if (!quiet) win.show();
+  });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.loadFile(join(uiDir, 'index.html'));
+  win.on('close', (event) => {
+    if (quitting || !host.settings.keepRunning) return;
+    // Keep the printer running: the POS can still print while the window is closed.
+    event.preventDefault();
+    win.hide();
+    if (!toldAboutTray) {
+      toldAboutTray = true;
+      if (Notification.isSupported()) {
+        const note = new Notification({
+          title: 'K24 Virtual Printer is still running',
+          body: 'Your POS can keep printing. Open it again from the printer icon in the notification area.',
+          icon: iconPath,
+        });
+        note.on('click', showWindow);
+        note.show();
+      }
+    }
+  });
   win.on('closed', () => {
     win = null;
-    if (pdfWin && !pdfWin.isDestroyed()) pdfWin.destroy();
-    app.quit();
+    if (quitting || !host.settings.keepRunning) {
+      if (pdfWin && !pdfWin.isDestroyed()) pdfWin.destroy();
+      quitting = true;
+      app.quit();
+    }
   });
 }
 
-app.on('second-instance', () => {
-  if (!win) return;
-  if (win.isMinimized()) win.restore();
-  win.focus();
-});
+// ----- actions only the desktop has ------------------------------------------------------------------------------
 
-app.whenReady().then(() => {
+async function openFolder() {
+  mkdirSync(host.settings.folder, { recursive: true });
+  const error = await shell.openPath(host.settings.folder);
+  return error ? { ok: false, error } : { ok: true };
+}
+
+function findSaved(id) {
+  const job = host.getJob(id);
+  if (!job?.pdfPath) return { error: 'This receipt has no saved PDF yet.' };
+  if (!existsSync(job.pdfPath)) return { error: 'The PDF is no longer in the folder. It may have been moved or deleted.' };
+  return { job };
+}
+
+function registerIpc() {
+  ipcMain.handle('vp:get-state', () => host.publicState());
+  ipcMain.handle('vp:get-job', (_e, id) => host.getJob(id));
+  ipcMain.handle('vp:update-settings', (_e, patch) => host.updateSettings(patch ?? {}));
+  ipcMain.handle('vp:send-test', () => host.sendTest());
+  ipcMain.handle('vp:set-drawer', (_e, open) => host.setDrawer(open === true, 'you'));
+  ipcMain.handle('vp:open-folder', () => openFolder());
+  ipcMain.handle('vp:clear-jobs', () => host.clearJobs());
+  ipcMain.handle('vp:delete-job', (_e, id) => host.deleteJob(String(id)));
+  ipcMain.handle('vp:dismiss-address', () => host.dismissAddressChange());
+  ipcMain.handle('vp:copy', (_e, text) => clipboard.writeText(String(text)));
+  ipcMain.handle('vp:open-pdf', async (_e, id) => {
+    const { job, error } = findSaved(id);
+    if (error) return { ok: false, error };
+    const failure = await shell.openPath(job.pdfPath);
+    return failure ? { ok: false, error: failure } : { ok: true };
+  });
+  ipcMain.handle('vp:show-pdf', (_e, id) => {
+    const { job, error } = findSaved(id);
+    if (error) return { ok: false, error };
+    shell.showItemInFolder(job.pdfPath);
+    return { ok: true };
+  });
+  ipcMain.handle('vp:share-pdf', () => ({ ok: false, error: 'Sharing is not available on this computer.' }));
+  ipcMain.handle('vp:retry-pdf', (_e, id) => host.retryPdf(id));
+  ipcMain.handle('vp:pick-folder', async () => {
+    const picked = await dialog.showOpenDialog(win, {
+      title: 'Choose where to save receipts',
+      defaultPath: host.settings.folder,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return picked.canceled ? host.publicState() : host.updateSettings({ folder: picked.filePaths[0] });
+  });
+}
+
+app.on('second-instance', showWindow);
+
+app.whenReady().then(async () => {
   settingsFile = join(app.getPath('userData'), 'settings.json');
   jobsDir = join(app.getPath('userData'), 'jobs');
-  settings = loadSettings();
-  jobs = loadJobs();
+  mkdirSync(jobsDir, { recursive: true });
+  host = new PrinterHost(desktopPlatform());
   Menu.setApplicationMenu(null);
   registerIpc();
+  await host.init();
+  if (host.settings.startAtLogin) applyLoginItem(true);
+  createTray();
   createWindow();
-  applyListener();
 });
 
 app.on('before-quit', () => {
-  server.stop();
+  quitting = true;
+  host?.shutdown();
+});
+
+// With the window closed the app lives on in the notification area; only Quit ends it.
+app.on('window-all-closed', () => {
+  if (quitting || !host?.settings.keepRunning) app.quit();
 });

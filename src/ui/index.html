@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:" />
     <title>K24 Virtual Printer</title>
     <link rel="stylesheet" href="receipt.css" />
@@ -32,12 +32,18 @@
             <h2>Receipts <span class="count" id="job-count"></span></h2>
             <button class="icon-button" id="clear-jobs" title="Clear the list (keeps the PDFs)" aria-label="Clear the list, keeps the PDFs"><span data-icon="trash-2"></span></button>
           </div>
+          <p class="rail-stats" id="rail-stats" hidden></p>
+          <label class="search" id="search-box" hidden>
+            <span data-icon="search"></span>
+            <input type="search" id="search" placeholder="Search receipts" aria-label="Search receipts by number or text" autocomplete="off" />
+          </label>
           <ul class="job-list" id="job-list"></ul>
+          <p class="rail-nomatch" id="rail-nomatch" hidden>No receipt matches your search.</p>
           <div class="rail-empty" id="rail-empty">
             <span data-icon="receipt-text"></span>
             <p>Each print from your POS shows up here.</p>
           </div>
-          <button class="button rail-folder" id="open-folder"><span data-icon="folder-open"></span>Open PDF folder</button>
+          <button class="button rail-folder" id="open-folder" data-needs="canOpenFolder"><span data-icon="folder-open"></span>Open PDF folder</button>
         </aside>
 
         <div class="stage">
@@ -57,7 +63,15 @@
           <div class="notice" id="printer-notice" hidden>
             <span data-icon="triangle-alert"></span>
             <p id="printer-notice-text"></p>
+            <button class="button primary" id="printer-notice-port" hidden></button>
             <button class="button" id="printer-notice-action">Open Settings</button>
+          </div>
+
+          <div class="notice tip" id="address-notice" hidden>
+            <span data-icon="wifi"></span>
+            <p id="address-notice-text"></p>
+            <button class="button primary" id="address-notice-copy"><span data-icon="copy"></span>Copy new address</button>
+            <button class="button" id="address-notice-dismiss">Got it</button>
           </div>
 
           <div class="well" id="well">
@@ -90,11 +104,19 @@
             </div>
             <div class="job-actions">
               <button class="button" id="job-retry" hidden><span data-icon="refresh-cw"></span>Try saving again</button>
-              <button class="button" id="job-show"><span data-icon="folder-open"></span>Show in folder</button>
+              <button class="icon-button plain" id="job-copy" title="Copy the receipt as text" aria-label="Copy the receipt as text"><span data-icon="clipboard-copy"></span></button>
+              <button class="icon-button" id="job-delete" title="Remove from the list (keeps the PDF)" aria-label="Remove from the list, keeps the PDF"><span data-icon="x"></span></button>
+              <button class="button" id="job-show" data-needs="canShowInFolder"><span data-icon="folder-open"></span>Show in folder</button>
+              <button class="button" id="job-share" data-needs="canShare"><span data-icon="share-2"></span>Share</button>
               <button class="button primary" id="job-open"><span data-icon="external-link"></span>Open PDF</button>
             </div>
           </div>
           <ul class="job-warnings" id="job-warnings" hidden></ul>
+          <div class="job-fix" id="job-fix" hidden>
+            <span data-icon="lightbulb"></span>
+            <p id="job-fix-text"></p>
+            <button class="button primary" id="job-fix-action"></button>
+          </div>
         </div>
 
         <aside class="counter" aria-label="Cash drawer and connection">
@@ -125,6 +147,12 @@
             <button class="address large" data-copy-address title="Copy the address"><span data-bind="address"></span><span data-icon="copy"></span></button>
             <button class="button wide" data-send-test><span data-icon="send"></span>Send test receipt</button>
             <p class="hint">The test prints a sample receipt and opens the drawer.</p>
+          </section>
+
+          <section class="panel" id="battery-panel" hidden>
+            <h2>Keep printing in the background</h2>
+            <p class="hint">Android may stop the printer to save battery while the screen is off. Let this app run in the background so your POS can always print.</p>
+            <button class="button wide" id="battery-open"><span data-icon="battery-charging"></span>Allow background use</button>
           </section>
         </aside>
       </section>
@@ -199,10 +227,25 @@
               <h3>You close the drawer</h3>
               <p>A POS can open a drawer but never closes one. A real drawer is pushed shut by hand, so here you press Close drawer, or set a timer in Settings.</p>
             </article>
-            <article>
+            <article data-only="desktop">
               <span data-icon="smartphone"></span>
               <h3>POS on another device</h3>
               <p>In Settings, choose Other devices too, and allow the app if Windows Firewall asks. Both devices need the same network.</p>
+            </article>
+            <article data-only="android">
+              <span data-icon="smartphone"></span>
+              <h3>POS on this tablet</h3>
+              <p>Run the Karbar24 POS on the same phone or tablet and use the address 127.0.0.1:<span data-bind="port"></span>. The printer keeps listening while the POS is in front.</p>
+            </article>
+            <article data-only="android">
+              <span data-icon="network"></span>
+              <h3>POS on another device</h3>
+              <p>In Settings, choose Other devices too. Both devices need the same Wi-Fi. The address changes if this device joins another network; the app tells you when it does.</p>
+            </article>
+            <article data-only="desktop">
+              <span data-icon="minimize"></span>
+              <h3>Closing the window</h3>
+              <p>The printer keeps running in the notification area, so the POS can still print. Use Quit from its icon to stop it, or change this in Settings.</p>
             </article>
             <article>
               <span data-icon="laptop"></span>
@@ -234,7 +277,15 @@
             </details>
             <details>
               <summary>The printer says another app is using the port</summary>
-              <p>A real printer service or another copy of this tool has that port. Close it, or choose a different port in Settings and use the new address in your POS.</p>
+              <p>A real printer service or another copy of this tool has that port. Close it, or press the Use port button the app offers (it finds a free port for you), then use the new address in your POS.</p>
+            </details>
+            <details>
+              <summary>It worked yesterday, but today the POS can't reach it</summary>
+              <p>If the POS is on another device, this device's network address may have changed. The app shows a banner when that happens: copy the new address into the POS.</p>
+            </details>
+            <details data-only="android">
+              <summary>Prints stop when the screen is off</summary>
+              <p>Android can pause apps to save battery. On the Printer tab, press Allow background use and choose Unrestricted or Don't optimise for this app.</p>
             </details>
             <details>
               <summary>A receipt warns about wider paper</summary>
@@ -249,6 +300,21 @@
               <p>The receipt shows why. Usually the folder is read-only or the disk is full. Choose another folder in Settings, then press Try saving again.</p>
             </details>
           </div>
+
+          <div data-only="shortcuts">
+            <h2>Keyboard shortcuts</h2>
+            <table class="values shortcuts">
+              <tbody>
+                <tr><th scope="row">Send test receipt</th><td><kbd>Ctrl</kbd> + <kbd>T</kbd></td></tr>
+                <tr><th scope="row">Open or close the drawer</th><td><kbd>Ctrl</kbd> + <kbd>D</kbd></td></tr>
+                <tr><th scope="row">Search receipts</th><td><kbd>Ctrl</kbd> + <kbd>F</kbd></td></tr>
+                <tr><th scope="row">Open the receipt's PDF</th><td><kbd>Ctrl</kbd> + <kbd>O</kbd></td></tr>
+                <tr><th scope="row">Copy the receipt as text</th><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>C</kbd></td></tr>
+                <tr><th scope="row">Newer or older receipt</th><td><kbd>&uarr;</kbd> / <kbd>&darr;</kbd> (in the list)</td></tr>
+                <tr><th scope="row">Printer, How it works, Settings</th><td><kbd>Alt</kbd> + <kbd>1</kbd>, <kbd>2</kbd>, <kbd>3</kbd></td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
 
@@ -262,8 +328,19 @@
               <h3>Save PDFs to</h3>
               <p class="path" data-bind="folder"></p>
             </div>
-            <div class="setting-control">
+            <div class="setting-control" data-needs="canPickFolder">
               <button class="button" id="pick-folder">Change folder</button>
+            </div>
+          </div>
+
+          <div class="setting" data-needs="canSaveToDownloads">
+            <span class="setting-icon" data-icon="download"></span>
+            <div class="setting-text">
+              <h3>Also save to Downloads</h3>
+              <p>Puts a copy of each PDF in Downloads/K24 Virtual Printer, where your file manager and other apps can find it.</p>
+            </div>
+            <div class="setting-control">
+              <label class="toggle"><input type="checkbox" id="saveToDownloads" aria-label="Also save to Downloads" /><span></span></label>
             </div>
           </div>
 
@@ -286,7 +363,7 @@
               <p id="scope-help"></p>
             </div>
             <div class="setting-control segmented" role="radiogroup" aria-label="Who can print">
-              <label><input type="radio" name="scope" value="local" /><span>This computer</span></label>
+              <label><input type="radio" name="scope" value="local" /><span data-device-label>This computer</span></label>
               <label><input type="radio" name="scope" value="network" /><span>Other devices too</span></label>
             </div>
           </div>
@@ -338,7 +415,40 @@
             </div>
           </div>
 
-          <p class="version">Version <span data-bind="version"></span></p>
+          <div class="setting">
+            <span class="setting-icon" data-icon="bell"></span>
+            <div class="setting-text">
+              <h3>Notifications</h3>
+              <p>Tells you when a receipt prints, the drawer opens or something needs attention while the app is in the background.</p>
+            </div>
+            <div class="setting-control">
+              <label class="toggle"><input type="checkbox" id="notify" aria-label="Notifications" /><span></span></label>
+            </div>
+          </div>
+
+          <div class="setting" data-needs="canTray">
+            <span class="setting-icon" data-icon="minimize"></span>
+            <div class="setting-text">
+              <h3>Keep running when the window is closed</h3>
+              <p>The printer stays on in the notification area, so your POS can still print. Quit it from the printer icon there.</p>
+            </div>
+            <div class="setting-control">
+              <label class="toggle"><input type="checkbox" id="keepRunning" aria-label="Keep running when the window is closed" /><span></span></label>
+            </div>
+          </div>
+
+          <div class="setting" data-needs="canAutoStart">
+            <span class="setting-icon" data-icon="rocket"></span>
+            <div class="setting-text">
+              <h3>Start with Windows</h3>
+              <p>The printer is ready as soon as you sign in, quietly in the notification area.</p>
+            </div>
+            <div class="setting-control">
+              <label class="toggle"><input type="checkbox" id="startAtLogin" aria-label="Start with Windows" /><span></span></label>
+            </div>
+          </div>
+
+          <p class="version">Version <span data-bind="version"></span><span id="version-extra"></span></p>
         </div>
       </section>
     </main>

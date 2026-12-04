@@ -11,7 +11,7 @@
   /** Width of one character as a share of the font size, so 48 columns fill the paper exactly. */
   const glyphRatio = (() => {
     const context = document.createElement('canvas').getContext('2d');
-    context.font = '100px Consolas, "Courier New", monospace';
+    context.font = '100px Consolas, "Roboto Mono", "Droid Sans Mono", "Courier New", monospace';
     return context.measureText('M').width / 100;
   })();
 

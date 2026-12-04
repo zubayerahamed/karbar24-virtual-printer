@@ -1,0 +1,11 @@
+{
+  "appId": "com.zayaanit.karbar24.virtualprinter",
+  "appName": "K24 Virtual Printer",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#2a2c3d",
+    "allowMixedContent": false,
+    "captureInput": false,
+    "webContentsDebuggingEnabled": false
+  }
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Files the app may hand to other apps (Open PDF, Share): only the receipts folder. -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-files-path name="receipts" path="Receipts/" />
+    <files-path name="receipts_internal" path="Receipts/" />
+</paths>

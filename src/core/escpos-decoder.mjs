@@ -5,8 +5,11 @@
  * questions and drawer signals are answered at once instead of at the end of the job. Paper cuts split the stream into
  * separate documents. No Electron or DOM in here, so it is covered by plain Node tests.
  *
- * All sizes are printer dots (8 dots per millimetre on a 203 dpi head).
+ * All sizes are printer dots (8 dots per millimetre on a 203 dpi head). Works on plain Uint8Arrays, so it runs in Node
+ * and in the Android app's WebView alike.
  */
+import { concatBytes, latin1, toBase64 } from './bytes.mjs';
+
 const ESC = 0x1b;
 const GS = 0x1d;
 const DLE = 0x10;
@@ -64,7 +67,7 @@ function sameStyle(a, b) {
 
 export class EscPosDecoder {
   /**
-   * @param {{paperDots?: number, onReply?: (bytes: Buffer) => void, onDrawer?: (pulse: {pin: number}) => void,
+   * @param {{paperDots?: number, onReply?: (bytes: Uint8Array) => void, onDrawer?: (pulse: {pin: number}) => void,
    *   isDrawerOpen?: () => boolean}} options paperDots is the printable width; the callbacks fire during `feed()`.
    */
   constructor({ paperDots = 576, onReply = () => {}, onDrawer = () => {}, isDrawerOpen = () => false } = {}) {
@@ -72,7 +75,7 @@ export class EscPosDecoder {
     this.onReply = onReply;
     this.onDrawer = onDrawer;
     this.isDrawerOpen = isDrawerOpen;
-    this.buffer = Buffer.alloc(0);
+    this.buffer = new Uint8Array(0);
     this.finished = [];
     this.current = emptyDocument();
     this.qrData = '';
@@ -95,7 +98,7 @@ export class EscPosDecoder {
 
   /** Adds received bytes. Anything that is not yet a whole command waits for the next call. */
   feed(chunk) {
-    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk;
+    this.buffer = this.buffer.length ? concatBytes([this.buffer, chunk]) : chunk;
     let offset = 0;
     while (offset < this.buffer.length) {
       const used = this.step(offset);
@@ -148,7 +151,7 @@ export class EscPosDecoder {
     if (byte < 0x20) return 1;
     let end = at;
     while (end < this.buffer.length && this.buffer[end] >= 0x20) end++;
-    this.addText(this.buffer.toString('latin1', at, end));
+    this.addText(latin1(this.buffer, at, end));
     return end - at;
   }
 
@@ -243,7 +246,7 @@ export class EscPosDecoder {
     const n = this.buffer[at + 2];
     if (name === '!') this.style = { ...this.style, w: ((n >> 4) & 7) + 1, h: (n & 7) + 1 };
     else if (name === 'B') this.style = { ...this.style, reverse: !!(n & 1) };
-    else if (name === 'r') this.onReply(Buffer.from([(n === 2 || n === 50) && this.isDrawerOpen() ? 1 : 0]));
+    else if (name === 'r') this.onReply(Uint8Array.of((n === 2 || n === 50) && this.isDrawerOpen() ? 1 : 0));
     return 2 + params;
   }
 
@@ -253,7 +256,7 @@ export class EscPosDecoder {
     if (name === 0x04) {
       if (at + 3 > this.buffer.length) return 0;
       const open = this.buffer[at + 2] === 1 && this.isDrawerOpen();
-      this.onReply(Buffer.from([STATUS_BASE | (open ? DRAWER_BIT : 0)]));
+      this.onReply(Uint8Array.of(STATUS_BASE | (open ? DRAWER_BIT : 0)));
       return 3;
     }
     if (name === 0x14) {
@@ -296,7 +299,7 @@ export class EscPosDecoder {
     const isGs = this.buffer[at] === GS;
     if (isGs && this.buffer[at + 2] === 0x6b && length >= 3 && this.buffer[at + 5] === 49) {
       const fn = this.buffer[at + 6];
-      if (fn === 80) this.qrData = this.buffer.toString('latin1', at + 8, at + total);
+      if (fn === 80) this.qrData = latin1(this.buffer, at + 8, at + total);
       if (fn === 81) {
         this.flushLineIfAny();
         this.addPlaceholder(`QR code: ${this.qrData}`, 'QR code');
@@ -344,7 +347,7 @@ export class EscPosDecoder {
     if (at + total > this.buffer.length) return 0;
     const rows = bytesPerColumn * 8;
     const widthBytes = Math.ceil(columns / 8);
-    const out = Buffer.alloc(widthBytes * rows);
+    const out = new Uint8Array(widthBytes * rows);
     for (let x = 0; x < columns; x++) {
       for (let y = 0; y < rows; y++) {
         const source = this.buffer[at + 5 + x * bytesPerColumn + (y >> 3)];
@@ -372,7 +375,7 @@ export class EscPosDecoder {
       if (end > this.buffer.length) return 0;
     }
     this.flushLineIfAny();
-    this.addPlaceholder(`Barcode: ${this.buffer.toString('latin1', start, end)}`, 'barcode');
+    this.addPlaceholder(`Barcode: ${latin1(this.buffer, start, end)}`, 'barcode');
     return (type <= 6 ? end + 1 : end) - at;
   }
 
@@ -426,7 +429,7 @@ export class EscPosDecoder {
       height,
       sx,
       sy,
-      data: Buffer.from(data).toString('base64'),
+      data: toBase64(data),
     });
   }
 

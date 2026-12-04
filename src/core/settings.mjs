@@ -6,6 +6,8 @@ export const PAPER = {
 
 export const AUTO_CLOSE_CHOICES = [0, 5, 10, 30];
 
+const FLAGS = ['sound', 'saveRaw', 'power', 'notify', 'keepRunning', 'startAtLogin', 'saveToDownloads'];
+
 export function defaultSettings(folder) {
   return {
     folder,
@@ -17,6 +19,14 @@ export function defaultSettings(folder) {
     saveRaw: false,
     power: true,
     nextNumber: 1,
+    /** Show a system notification for prints and drawer kicks while the app is in the background. */
+    notify: true,
+    /** Desktop: closing the window keeps the printer running in the notification area. */
+    keepRunning: true,
+    /** Desktop (not the Store build): start with Windows, quietly in the notification area. */
+    startAtLogin: false,
+    /** Android: also put a copy of each PDF in Downloads/K24 Virtual Printer. */
+    saveToDownloads: true,
   };
 }
 
@@ -31,7 +41,7 @@ export function mergeSettings(current, patch) {
   if (patch.autoCloseSeconds !== undefined && AUTO_CLOSE_CHOICES.includes(Number(patch.autoCloseSeconds))) {
     next.autoCloseSeconds = Number(patch.autoCloseSeconds);
   }
-  for (const flag of ['sound', 'saveRaw', 'power']) {
+  for (const flag of FLAGS) {
     if (typeof patch[flag] === 'boolean') next[flag] = patch[flag];
   }
   if (Number.isInteger(patch.nextNumber) && patch.nextNumber >= 1) next.nextNumber = patch.nextNumber;

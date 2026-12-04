@@ -1,15 +1,13 @@
 /**
- * The pretend printer on the network: a raw TCP listener, the same thing a LAN thermal printer has on port 9100.
- * One connection is one stream of printer commands. Documents are handed over when the sender hangs up, or after a
- * short silence for senders that keep the connection open.
+ * The pretend printer on the network for the desktop app: a raw TCP listener, the same thing a LAN thermal printer
+ * has on port 9100. Each connection is handed to a PrinterSession, which the Android app shares.
  */
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
-import { EscPosDecoder } from './escpos-decoder.mjs';
+import { MAX_JOB_BYTES, PrinterSession } from './printer-session.mjs';
 
-export const MAX_JOB_BYTES = 16 * 1024 * 1024;
+export { MAX_JOB_BYTES };
 const MAX_CONNECTIONS = 16;
-const IDLE_FLUSH_MS = 1500;
 const SOCKET_TIMEOUT_MS = 120_000;
 
 /**
@@ -56,55 +54,32 @@ export class PrinterServer extends EventEmitter {
 
   accept(socket) {
     this.sockets.add(socket);
-    const remote = (socket.remoteAddress ?? '').replace(/^::ffff:/, '');
-    const chunks = [];
-    let received = 0;
-    let idleTimer = null;
-    let announced = false;
-
-    const decoder = new EscPosDecoder({
+    const session = new PrinterSession({
+      remote: (socket.remoteAddress ?? '').replace(/^::ffff:/, ''),
       paperDots: this.getPaperDots(),
       isDrawerOpen: this.isDrawerOpen,
-      onReply: (bytes) => {
+      write: (bytes) => {
         if (!socket.destroyed) socket.write(bytes);
       },
-      onDrawer: () => this.emit('drawer', { remote }),
+      onEvent: (name, payload) => this.emit(name, payload),
     });
-
-    const flush = () => {
-      clearTimeout(idleTimer);
-      const hadBytes = announced;
-      announced = false;
-      const docs = decoder.takeDocuments();
-      const raw = Buffer.concat(chunks);
-      chunks.length = 0;
-      if (docs.length) this.emit('documents', { docs, raw, remote });
-      else if (hadBytes) this.emit('idle');
-    };
-
     socket.setTimeout(SOCKET_TIMEOUT_MS, () => socket.destroy());
     socket.on('error', () => {});
     socket.on('data', (chunk) => {
-      received += chunk.length;
-      if (received > MAX_JOB_BYTES) {
-        this.emit('rejected', { reason: 'The print job was larger than 16 MB, so it was dropped.', remote });
-        chunks.length = 0;
-        decoder.takeDocuments();
-        socket.destroy();
-        return;
-      }
-      if (!announced) {
-        announced = true;
-        this.emit('receiving');
-      }
-      chunks.push(chunk);
-      decoder.feed(chunk);
-      clearTimeout(idleTimer);
-      idleTimer = setTimeout(flush, IDLE_FLUSH_MS);
+      if (!session.feed(chunk)) socket.destroy();
     });
     socket.on('close', () => {
       this.sockets.delete(socket);
-      flush();
+      session.close();
     });
   }
+}
+
+/** True when nothing on this computer is listening on `port` (used to suggest a free one). */
+export function isPortFree(port, host = '127.0.0.1') {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once('error', () => resolve(false));
+    probe.listen(port, host, () => probe.close(() => resolve(true)));
+  });
 }

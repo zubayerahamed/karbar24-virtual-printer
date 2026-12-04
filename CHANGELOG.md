@@ -8,6 +8,47 @@ middle one (1.1.0), and a change that breaks how the POS connects the first one 
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-04
+
+The app now runs on Android and can be published to the Microsoft Store and Google Play, and it looks out for
+problems before they break printing.
+
+### Added
+
+- **Android app** (phones and tablets, Android 8 or newer), built with Capacitor from the same screens and printer
+  code as the desktop app. A POS on the same tablet prints to `127.0.0.1:9100`; one on another device uses the
+  tablet's network address. A foreground service keeps the printer listening in the background, shows a
+  "Printer ready" notification with **Turn off**, and keeps prints that arrive while the app is closed until it opens.
+  PDFs are saved in the app and, optionally, in `Downloads/K24 Virtual Printer`; **Share** sends one to any app.
+- **Microsoft Store package** (`npm run package:store`), with Store tiles made from the logo. The Store identity comes
+  from Partner Center through environment variables; see `RELEASING.md`.
+- **Google Play bundle** (`npm run android:release`), signed with a key from `android/keystore.properties` or the
+  environment. The Android version number follows `package.json`.
+- **Notification-area icon (Windows):** closing the window keeps the printer running; its menu turns the printer on
+  and off, sends a test receipt, opens or closes the drawer, copies the address and opens the PDF folder.
+- **Start with Windows** (installer build), quietly in the notification area.
+- **Notifications** for a printed receipt, a POS drawer kick, a PDF that could not be saved and a printer that could
+  not start, while the app is in the background. Can be turned off.
+- **One-click fixes:** **Use port N** when the port is taken (the app finds a free one), **Switch to 80 mm** when a
+  receipt is wider than 58 mm paper, **Choose a folder** when a PDF could not be saved.
+- **Address watch:** a banner with the new address and **Copy** when this device's network address changes while
+  other devices print to it.
+- **Receipt search** by number or any text on the receipt, the receipt's first line in the list, and a count of
+  today's receipts and drawer openings.
+- **Copy text** and **Remove from list** for each receipt.
+- **Battery check (Android):** when Android may pause the app to save battery, a panel leads to the setting.
+- **Keyboard shortcuts (Windows):** `Ctrl+T`, `Ctrl+D`, `Ctrl+F`, `Ctrl+O`, `Ctrl+Shift+C`, `Alt+1/2/3`, and arrow
+  keys and `Delete` in the receipt list.
+- `npm run icon` now also makes the Store tiles and the Android launcher icons and launch screen.
+- Tests for the shared printer host (`test/host.test.mjs`).
+
+### Changed
+
+- The printer logic moved from the Electron main process into `src/core/printer-host.mjs`, shared by both apps. The
+  ESC/POS decoder and the test receipt no longer need Node's `Buffer`.
+- `builder.json` is replaced by `electron-builder.config.cjs`.
+- Node.js 24 or newer is needed to build (the Capacitor tools require it).
+
 ## [1.0.0] — 2026-11-20
 
 The first release.
@@ -42,4 +83,5 @@ The first release.
 - Tests for the ESC/POS decoder and the network listener (`npm test`).
 
 [Unreleased]: #unreleased
+[1.1.0]: #110--2026-12-04
 [1.0.0]: #100--2026-11-20
